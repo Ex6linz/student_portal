@@ -37,6 +37,14 @@ class User(SQLModel, table=True):
         default=None,
         sa_column=Column(String, nullable=True),
     )
+    email_confirmed: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default="false"),
+    )
+    email_confirmed_at: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
     created_at: datetime = Field(
        default_factory=lambda: datetime.now(timezone.utc),
        sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -77,7 +85,7 @@ class RefreshToken(SQLModel, table=True):
 
     @classmethod
     def create_for_user(cls, user_id: UUID, days_valid: int):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         return cls(
             user_id=user_id,
             jti=uuid4(),
@@ -125,4 +133,8 @@ class EmailToken(SQLModel, table=True):
 
     def is_expired(self) -> bool:
         """Check if token is expired"""
-        return datetime.utcnow() > self.exp
+        now = datetime.now(timezone.utc)
+        # Handle both timezone-aware and naive datetime comparisons
+        if self.exp.tzinfo is None:
+            return now.replace(tzinfo=None) > self.exp
+        return now > self.exp

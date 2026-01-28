@@ -46,6 +46,40 @@ class Topic(SQLModel, table=True):
             nullable=False
         )
     )
+    # Optional school association for school-specific forums
+    school_id: Optional[int] = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Integer,
+            sa.ForeignKey("schools.id", ondelete="CASCADE"),
+            nullable=True,
+            index=True
+        ),
+        description="School ID if this is a school-specific topic"
+    )
+    # Optional category for organization
+    category_id: Optional[int] = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Integer,
+            sa.ForeignKey("forum_categories.id", ondelete="SET NULL"),
+            nullable=True,
+            index=True
+        ),
+        description="Category ID for topic organization"
+    )
+    # Topic can be pinned by moderators
+    is_pinned: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, nullable=False, server_default="false"),
+        description="Whether topic is pinned to top"
+    )
+    # Topic can be locked to prevent new posts
+    is_locked: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, nullable=False, server_default="false"),
+        description="Whether topic is locked for new posts"
+    )
     created_at: datetime = Field(
         sa_column=sa.Column(
             sa.DateTime(timezone=True),
@@ -53,7 +87,7 @@ class Topic(SQLModel, table=True):
             nullable=False
         )
     )
-    
+
     # Relationship to posts
     posts: List["Post"] = Relationship(back_populates="topic")
 

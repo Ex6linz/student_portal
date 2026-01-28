@@ -11,6 +11,7 @@ from app.users.router import router as users_router
 from app.forum.router import router as forum_router
 from app.media.router import router as media_router
 from app.notifications.router import router as websocket_router
+from app.schools.router import router as schools_router
 
 # Import email router
 from app.mail_service.router import router as email_router
@@ -115,4 +116,5 @@ app.include_router(users_router, prefix="/api/v1/users", tags=["users"])
 app.include_router(forum_router, prefix="/api/v1/forum", tags=["forum"])
 app.include_router(media_router, prefix="/api/v1/media", tags=["media"])
 app.include_router(email_router, prefix="/api/v1/email", tags=["email"])
+app.include_router(schools_router, prefix="/api/v1/schools", tags=["schools"])
 app.include_router(websocket_router) 
