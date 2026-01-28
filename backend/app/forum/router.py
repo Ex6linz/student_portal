@@ -433,41 +433,110 @@ def create_comment(
 @router.post(
     "/posts/{post_id}/like",
     status_code=status.HTTP_200_OK,
-    response_model=PostLikeResponse,  # 🔄 CHANGED: Use proper response model
-    summary="Like/Unlike a post",
-    description="Like a post if not already liked, or unlike if already liked. Returns updated like count.",
+    summary="Like/Unlike a post (Debug)",
 )
-@limiter.limit("60/minute")  # More generous limit for likes
-def like_post(
+@limiter.limit("60/minute")
+def like_post_debug(
     request: Request,
-    post_id: int = Path(..., ge=1, description="ID of the post to like/unlike"),  # 🔄 CHANGED: int not UUID
+    post_id: int = Path(..., ge=1),
     db: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Like or unlike a post.
+    """Debug version z dodatkowymi logami"""
     
-    **Behavior:**
-    - If user hasn't liked the post: creates a like and increments like_count
-    - If user has already liked the post: removes the like and decrements like_count
-    - Prevents users from liking their own posts
-    - Handles race conditions with proper error handling
+    print(f"🔍 DEBUG: Like request started")
+    print(f"🔍 DEBUG: post_id = {post_id}")
+    print(f"🔍 DEBUG: current_user.id = {current_user.id}")
+    print(f"🔍 DEBUG: current_user.email = {current_user.email}")
     
-    **Returns:**
-    - `liked`: boolean indicating if post is now liked by user
-    - `likes`: current total like count for the post
-    - `message`: description of the action taken
+    try:
+        # 1. Sprawdź czy post istnieje
+        print(f"🔍 DEBUG: Checking if post {post_id} exists...")
+        post = db.scalar(select(Post).where(Post.id == post_id))
+        print(f"🔍 DEBUG: Post found: {post is not None}")
+        
+        if not post:
+            print(f"❌ DEBUG: Post {post_id} not found!")
+            raise HTTPException(status_code=404, detail="Post not found")
+        
+        print(f"🔍 DEBUG: Post details - id={post.id}, author_id={post.author_id}")
+        print(f"🔍 DEBUG: Is self-like? {post.author_id == current_user.id}")
+        
+        # 2. Sprawdź czy to nie self-like
+        if str(post.author_id) == str(current_user.id):
+            print(f"❌ DEBUG: Self-like detected!")
+            raise HTTPException(status_code=400, detail="Cannot like your own post")
+        
+        # 3. Sprawdź czy tabela PostLike istnieje
+        print(f"🔍 DEBUG: Checking for existing like...")
+        try:
+            from app.forum.models import PostLike
+            print(f"🔍 DEBUG: PostLike model imported successfully")
+        except ImportError as e:
+            print(f"❌ DEBUG: Failed to import PostLike: {e}")
+            raise HTTPException(status_code=500, detail="PostLike model not found")
+        
+        # 4. Sprawdź czy użytkownik już lajkował
+        try:
+            existing_like = db.scalar(
+                select(PostLike).where(
+                    and_(
+                        PostLike.post_id == post_id,
+                        PostLike.user_id == current_user.id
+                    )
+                )
+            )
+            print(f"🔍 DEBUG: Existing like found: {existing_like is not None}")
+        except Exception as e:
+            print(f"❌ DEBUG: Error checking existing like: {e}")
+            # Sprawdź czy tabela istnieje
+            try:
+                db.execute("SELECT 1 FROM post_likes LIMIT 1")
+                print(f"🔍 DEBUG: post_likes table exists")
+            except Exception as table_error:
+                print(f"❌ DEBUG: post_likes table doesn't exist: {table_error}")
+                raise HTTPException(status_code=500, detail="post_likes table not found")
+            raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+        
+        # 5. Wykonaj akcję like/unlike
+        if existing_like:
+            print(f"🔍 DEBUG: Removing existing like...")
+            db.delete(existing_like)
+            db.commit()
+            return {"message": "Post unliked", "liked": False}
+        else:
+            print(f"🔍 DEBUG: Creating new like...")
+            new_like = PostLike(post_id=post_id, user_id=current_user.id)
+            db.add(new_like)
+            db.commit()
+            return {"message": "Post liked", "liked": True}
+            
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
+    except Exception as e:
+        print(f"❌ DEBUG: Unexpected error: {type(e).__name__}: {str(e)}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Unexpected error: {str(e)}")
+
+@router.get(
+    "/posts/{post_id}/likes",
+    status_code=status.HTTP_200_OK,
+    response_model=PostLikeInfo,
+    summary="Get post like information",
+    description="Get like count and check if current user has liked the post.",
+)
+def get_post_likes(
+    post_id: int = Path(..., ge=1, description="ID of the post"),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Get like information for a post"""
     
-    **Rate Limiting:**
-    - Maximum 60 like/unlike actions per minute per user
+    from app.forum.models import Post, PostLike
+    from app.forum.schemas import PostLikeInfo
     
-    **Errors:**
-    - **404**: Post not found
-    - **400**: Cannot like own post, or database constraint violation
-    - **429**: Rate limit exceeded
-    """
-    
-    # 1. Check if post exists
+    # Check if post exists
     post = db.scalar(select(Post).where(Post.id == post_id))
     if not post:
         raise HTTPException(
@@ -475,123 +544,63 @@ def like_post(
             detail="Post not found"
         )
     
-    # 2. Prevent self-liking
-    if post.author_id == current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot like your own post"
-        )
-    
-    # 3. Check if user has already liked this post
-    existing_like = db.scalar(
+    # Check if current user has liked this post
+    user_liked = bool(db.scalar(
         select(PostLike).where(
             and_(
                 PostLike.post_id == post_id,
                 PostLike.user_id == current_user.id
             )
         )
+    ))
+    
+    return PostLikeInfo(
+        post_id=post_id,
+        likes=post.like_count or 0,
+        liked_by_user=user_liked
     )
-    
-    try:
-        if existing_like:
-            # 4a. User has already liked - UNLIKE the post
-            db.delete(existing_like)
-            
-            # Decrement like count with proper SQL update
-            db.execute(
-                Post.__table__.update()
-                .where(Post.id == post_id)
-                .values(like_count=Post.like_count - 1)
-            )
-            
-            db.commit()
-            
-            # Get updated like count
-            updated_post = db.scalar(select(Post).where(Post.id == post_id))
-            
-            logger.info(f"User {current_user.id} unliked post {post_id}")
-            
-            # Send notification to post author about unlike (optional)
-            if post.author_id != current_user.id:
-                notification_data = {
-                    "to": str(post.author_id),
-                    "type": "post_unliked",
-                    "post_id": post_id,  # 🔄 CHANGED: int not str(UUID)
-                    "user_email": current_user.email,
-                    "user_id": str(current_user.id),
-                    "message": f"Someone unliked your post",
-                    "like_count": updated_post.like_count
-                }
-                run_async_safely(publish_notification(notification_data))
-            
-            return PostLikeResponse(
-                liked=False,
-                likes=updated_post.like_count,
-                message="Post unliked successfully"
-            )
-            
-        else:
-            # 4b. User hasn't liked - LIKE the post
-            new_like = PostLike(
-                post_id=post_id,
-                user_id=current_user.id
-            )
-            db.add(new_like)
-            
-            # Increment like count with proper SQL update
-            db.execute(
-                Post.__table__.update()
-                .where(Post.id == post_id)
-                .values(like_count=Post.like_count + 1)
-            )
-            
-            db.commit()
-            
-            # Get updated like count
-            updated_post = db.scalar(select(Post).where(Post.id == post_id))
-            
-            logger.info(f"User {current_user.id} liked post {post_id}")
-            
-            # Send notification to post author about new like
-            if post.author_id != current_user.id:
-                notification_data = {
-                    "to": str(post.author_id),
-                    "type": "post_liked",
-                    "post_id": post_id,  # 🔄 CHANGED: int not str(UUID)
-                    "user_email": current_user.email,
-                    "user_id": str(current_user.id),
-                    "message": f"Someone liked your post",
-                    "like_count": updated_post.like_count
-                }
-                run_async_safely(publish_notification(notification_data))
-            
-            return PostLikeResponse(
-                liked=True,
-                likes=updated_post.like_count,
-                message="Post liked successfully"
-            )
-            
-    except IntegrityError as e:
-        # 5. Handle unique constraint violations
-        db.rollback()
-        logger.warning(f"Integrity error in like_post for user {current_user.id}, post {post_id}: {e}")
-        
-        # This could happen in race conditions where multiple requests try to like simultaneously
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Like action failed due to database constraint. Please try again."
-        )
-    
-    except Exception as e:
-        # 6. Handle unexpected errors
-        db.rollback()
-        logger.error(f"Unexpected error in like_post for user {current_user.id}, post {post_id}: {e}")
-        
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An unexpected error occurred while processing the like action"
-        )
 
+
+@router.get(
+    "/posts/{post_id}/likes",
+    status_code=status.HTTP_200_OK,
+    response_model=PostLikeInfo,
+    summary="Get post like information",
+    description="Get like count and check if current user has liked the post.",
+)
+def get_post_likes(
+    post_id: int = Path(..., ge=1, description="ID of the post"),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Get like information for a post"""
+    
+    from app.forum.models import Post, PostLike
+    from app.forum.schemas import PostLikeInfo
+    
+    # Check if post exists
+    post = db.scalar(select(Post).where(Post.id == post_id))
+    if not post:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Post not found"
+        )
+    
+    # Check if current user has liked this post
+    user_liked = bool(db.scalar(
+        select(PostLike).where(
+            and_(
+                PostLike.post_id == post_id,
+                PostLike.user_id == current_user.id
+            )
+        )
+    ))
+    
+    return PostLikeInfo(
+        post_id=post_id,
+        likes=post.like_count or 0,
+        liked_by_user=user_liked
+    )
 
 @router.get(
     "/posts/{post_id}/likes",

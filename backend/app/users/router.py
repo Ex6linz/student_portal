@@ -1,17 +1,44 @@
 # app/users/router.py
 from fastapi import APIRouter, Depends, HTTPException, status, Body
 from sqlalchemy.orm import Session
+from sqlmodel import select
 from app.core.database import get_session
 from uuid import UUID
 from app.auth.deps import get_current_user
 from app.users import schemas
 from app.auth import models
 from pydantic import EmailStr
+import logging
+import jwt
+from datetime import datetime, timedelta
+from app.core.config import settings
+from app.auth import security
 
-
-from app.email.tasks import send_confirmation_email, send_password_reset_email
+# Import email tasks
+from app.mail_service.tasks import send_confirmation_email, send_password_reset_email
 
 router = APIRouter(tags=["users"])
+logger = logging.getLogger(__name__)
+
+def create_email_confirmation_token(user_id: UUID) -> str:
+    """Create JWT token for email confirmation"""
+    payload = {
+        "sub": str(user_id),
+        "typ": "email_confirm", 
+        "iat": datetime.utcnow(),
+        "exp": datetime.utcnow() + timedelta(hours=24)  # 24 hour expiry
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+def create_password_reset_token(user_id: UUID) -> str:
+    """Create JWT token for password reset"""
+    payload = {
+        "sub": str(user_id),
+        "typ": "password_reset",
+        "iat": datetime.utcnow(), 
+        "exp": datetime.utcnow() + timedelta(hours=1)  # 1 hour expiry
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 @router.get("/me", response_model=schemas.UserRead)
 def read_current_user(

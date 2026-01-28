@@ -6,7 +6,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from app.email.tasks import send_email, send_confirmation_email, send_password_reset_email
+from app.mail_service.tasks import send_email, send_confirmation_email, send_password_reset_email
 from app.celery_app import celery_app
 
 logger = logging.getLogger(__name__)

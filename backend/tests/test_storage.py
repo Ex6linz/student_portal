@@ -2,11 +2,20 @@ import pytest
 import tempfile
 import shutil
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from io import BytesIO
+import uuid
 
+from fastapi.testclient import TestClient
 from fastapi import UploadFile, HTTPException
 from app.core.storage import save_file, delete_file, get_file_url, file_exists, get_file_size
+from app.main import app
+
+
+@pytest.fixture
+def client():
+    """Create test client"""
+    return TestClient(app)
 
 
 @pytest.fixture
@@ -30,6 +39,55 @@ def mock_upload_file():
         headers={"content-type": "image/jpeg"}
     )
     return upload_file
+
+
+@pytest.fixture
+def test_file_data():
+    """Create test file data for HTTP upload"""
+    return {
+        "filename": "test.jpg",
+        "content": b"test file content",
+        "content_type": "image/jpeg"
+    }
+
+
+@pytest.fixture
+def mock_user():
+    """Create mock user"""
+    mock_user = Mock()
+    mock_user.id = uuid.uuid4()
+    mock_user.email = "test@example.com"
+    mock_user.username = "testuser"
+    return mock_user
+
+
+@pytest.fixture
+def client_with_auth(mock_user):
+    """Create test client with mocked authentication"""
+    from app.auth.deps import get_current_user
+    from app.core.database import get_session
+    
+    def override_get_current_user():
+        return mock_user
+    
+    def override_get_session():
+        mock_session = Mock()
+        mock_session.add = Mock()
+        mock_session.commit = Mock()
+        mock_session.refresh = Mock(side_effect=lambda obj: setattr(obj, 'id', uuid.uuid4()))
+        mock_session.get = Mock()
+        mock_session.scalar = Mock()
+        mock_session.scalars = Mock()
+        mock_session.delete = Mock()
+        return mock_session
+    
+    app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_session] = override_get_session
+    
+    yield TestClient(app)
+    
+    # Clean up overrides
+    app.dependency_overrides.clear()
 
 
 class TestLocalStorage:
@@ -135,3 +193,150 @@ class TestLocalStorage:
             
             # Non-existent file
             assert get_file_size("/nonexistent/file.jpg") == 0
+
+
+class TestMediaEndpoints:
+    """Test media endpoints with mocked dependencies"""
+    
+    def test_upload_endpoint_success(self, client_with_auth, temp_upload_dir, test_file_data):
+        """Test file upload endpoint"""
+        with patch('app.core.storage.settings') as mock_settings, \
+             patch('app.media.router.settings') as mock_media_settings, \
+             patch('app.media.tasks.generate_thumbnail') as mock_task:
+            
+            # Setup storage settings
+            mock_settings.UPLOAD_PATH = temp_upload_dir
+            mock_settings.UPLOAD_URL = "/test-uploads"
+            mock_settings.MAX_FILE_SIZE = 10 * 1024 * 1024
+            mock_media_settings.UPLOAD_PATH = temp_upload_dir
+            
+            # Mock Celery task to avoid ImportError
+            mock_task.delay.return_value = Mock(id="mock-task-id")
+            
+            files = {
+                "file": (
+                    test_file_data["filename"],
+                    BytesIO(test_file_data["content"]),
+                    test_file_data["content_type"]
+                )
+            }
+            
+            response = client_with_auth.post(
+                "/api/v1/media/",
+                files=files,
+                data={"purpose": "avatar"}
+            )
+            
+            assert response.status_code == 201
+            data = response.json()
+            assert "id" in data
+            assert "url" in data
+            assert data["url"].startswith("/test-uploads/avatar/")
+    
+    def test_upload_endpoint_invalid_mime(self, client_with_auth):
+        """Test upload with invalid MIME type"""
+        with patch('app.media.tasks.generate_thumbnail') as mock_task:
+            mock_task.delay.return_value = Mock(id="mock-task-id")
+            
+            files = {
+                "file": ("test.txt", BytesIO(b"text content"), "text/plain")
+            }
+            
+            response = client_with_auth.post(
+                "/api/v1/media/",
+                files=files,
+                data={"purpose": "post"}
+            )
+            
+            assert response.status_code == 422
+            assert "Invalid file type" in response.json()["detail"]
+    
+    def test_upload_endpoint_too_large(self, client_with_auth):
+        """Test upload with file too large"""
+        with patch('app.media.tasks.generate_thumbnail') as mock_task:
+            mock_task.delay.return_value = Mock(id="mock-task-id")
+            
+            large_content = b"x" * 6000000  # 6MB (exceeds 5MB limit)
+            files = {
+                "file": ("large.jpg", BytesIO(large_content), "image/jpeg")
+            }
+            
+            response = client_with_auth.post(
+                "/api/v1/media/",
+                files=files,
+                data={"purpose": "post"}
+            )
+            
+            assert response.status_code == 413
+            assert "File too large" in response.json()["detail"]
+    
+    def test_upload_endpoint_no_file(self, client_with_auth):
+        """Test upload endpoint with no file"""
+        with patch('app.media.tasks.generate_thumbnail') as mock_task:
+            mock_task.delay.return_value = Mock(id="mock-task-id")
+            
+            response = client_with_auth.post(
+                "/api/v1/media/",
+                data={"purpose": "avatar"}
+            )
+            
+            assert response.status_code == 422
+    
+    def test_get_media_metadata_endpoint(self, mock_user):
+        """Test get media metadata endpoint"""
+        from app.auth.deps import get_current_user
+        from app.core.database import get_session
+        
+        # Create mock media object
+        mock_media = Mock()
+        mock_media.id = uuid.uuid4()
+        mock_media.filename = "test_file.jpg"
+        mock_media.purpose = "avatar"
+        mock_media.mime = "image/jpeg"
+        mock_media.size = 1024
+        mock_media.width = 100
+        mock_media.height = 100
+        mock_media.thumb_url = None
+        mock_media.created_at = "2024-01-01T00:00:00"
+        
+        def override_get_session():
+            mock_session = Mock()
+            mock_session.get.return_value = mock_media
+            return mock_session
+        
+        app.dependency_overrides[get_session] = override_get_session
+        
+        with patch('app.media.router.settings') as mock_settings:
+            mock_settings.UPLOAD_PATH = "/test/uploads"
+            
+            client = TestClient(app)
+            response = client.get(f"/api/v1/media/{mock_media.id}")
+            
+            assert response.status_code == 200
+            data = response.json()
+            assert data["id"] == str(mock_media.id)
+            assert data["mime"] == "image/jpeg"
+        
+        # Clean up
+        app.dependency_overrides.clear()
+    
+    def test_get_media_not_found(self):
+        """Test get media metadata for non-existent file"""
+        from app.core.database import get_session
+        
+        def override_get_session():
+            mock_session = Mock()
+            mock_session.get.return_value = None  # Media not found
+            return mock_session
+        
+        app.dependency_overrides[get_session] = override_get_session
+        
+        fake_id = str(uuid.uuid4())
+        client = TestClient(app)
+        response = client.get(f"/api/v1/media/{fake_id}")
+        
+        assert response.status_code == 404
+        assert "Media not found" in response.json()["detail"]
+        
+        # Clean up
+        app.dependency_overrides.clear()

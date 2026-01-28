@@ -1,0 +1,13 @@
+Uruchomienie BE 
+
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+Tymczasowe uruchomienie FE
+
+npm run dev
+
+Wymagania do uruchomienia projektu:
+
+PostgreSQL 15
+Redis
+mailhoog albo smtp z gmail'a

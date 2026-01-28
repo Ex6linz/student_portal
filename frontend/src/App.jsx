@@ -1,35 +1,179 @@
-import { useState } from 'react'
-import reactLogo from './assets/react.svg'
-import viteLogo from '/vite.svg'
-import './App.css'
+// src/App.jsx - Updated with real Profile and Settings pages
+import React from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { NotificationsProvider } from './context/NotificationsContext';
+import { ForumProvider } from './context/ForumContext';
+import { MediaProvider } from './context/MediaContext';
+import ProtectedRoute from './components/ProtectedRoute';
+import BaseLayout from './components/Layout/BaseLayout';
+import ToastNotifications from './components/Notifications/ToastNotifications';
+
+// Auth Components
+import LoginForm from './components/Auth/LoginForm';
+import RegisterForm from './components/Auth/RegisterForm';
+import ForgotPasswordForm from './components/Auth/ForgotPasswordForm';
+import ResetPasswordForm from './components/Auth/ResetPasswordForm';
+
+// Pages
+import Dashboard from './pages/Dashboard';
+import Forum from './pages/Forum';
+import Media from './pages/Media';
+import ProfilePage from './pages/ProfilePage';
+import SettingsPage from './pages/SettingsPage';
+
+// Forum Components
+import CreateTopicForm from './components/Forum/CreateTopicForm';
+import TopicDetail from './components/Forum/TopicDetail';
+import PostDetail from './components/Forum/PostDetail';
+
+// Import notification styles
+import './styles/notifications.css';
+
+// Conditional wrapper for notifications - only for authenticated users
+const ConditionalNotifications = ({ children }) => {
+  const { isAuthenticated } = useAuth();
+  
+  if (isAuthenticated) {
+    return (
+      <NotificationsProvider>
+        {children}
+        <ToastNotifications />
+      </NotificationsProvider>
+    );
+  }
+  
+  return children;
+};
 
 function App() {
-  const [count, setCount] = useState(0)
-
   return (
-    <>
-      <div>
-        <a href="https://vite.dev" target="_blank">
-          <img src={viteLogo} className="logo" alt="Vite logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <h1>Vite + React</h1>
-      <div className="card">
-        <button onClick={() => setCount((count) => count + 1)}>
-          count is {count}
-        </button>
-        <p>
-          Edit <code>src/App.jsx</code> and save to test HMR
-        </p>
-      </div>
-      <p className="read-the-docs">
-        Click on the Vite and React logos to learn more
-      </p>
-    </>
-  )
+    <Router>
+      <AuthProvider>
+        <ConditionalNotifications>
+          <ForumProvider>
+            <MediaProvider>
+              <div className="App">
+                <Routes>
+                  <Route path="/" element={<BaseLayout />}>
+                    {/* Public routes (redirect to dashboard if authenticated) */}
+                    <Route
+                      path="/login"
+                      element={
+                        <ProtectedRoute requireAuth={false}>
+                          <LoginForm />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/register"
+                      element={
+                        <ProtectedRoute requireAuth={false}>
+                          <RegisterForm />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/forgot-password"
+                      element={
+                        <ProtectedRoute requireAuth={false}>
+                          <ForgotPasswordForm />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/reset-password/:token"
+                      element={
+                        <ProtectedRoute requireAuth={false}>
+                          <ResetPasswordForm />
+                        </ProtectedRoute>
+                      }
+                    />
+
+                    {/* Protected routes */}
+                    <Route
+                      path="/dashboard"
+                      element={
+                        <ProtectedRoute>
+                          <Dashboard />
+                        </ProtectedRoute>
+                      }
+                    />
+                    
+                    {/* Forum routes */}
+                    <Route
+                      path="/forum"
+                      element={
+                        <ProtectedRoute>
+                          <Forum />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/forum/create-topic"
+                      element={
+                        <ProtectedRoute>
+                          <CreateTopicForm />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/forum/topics/:topicId"
+                      element={
+                        <ProtectedRoute>
+                          <TopicDetail />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/forum/posts/:postId"
+                      element={
+                        <ProtectedRoute>
+                          <PostDetail />
+                        </ProtectedRoute>
+                      }
+                    />
+                    
+                    {/* Media routes */}
+                    <Route
+                      path="/media"
+                      element={
+                        <ProtectedRoute>
+                          <Media />
+                        </ProtectedRoute>
+                      }
+                    />
+                    
+                    {/* User routes */}
+                    <Route
+                      path="/profile"
+                      element={
+                        <ProtectedRoute>
+                          <ProfilePage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/settings"
+                      element={
+                        <ProtectedRoute>
+                          <SettingsPage />
+                        </ProtectedRoute>
+                      }
+                    />
+
+                    {/* Default redirects */}
+                    <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                    <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                  </Route>
+                </Routes>
+              </div>
+            </MediaProvider>
+          </ForumProvider>
+        </ConditionalNotifications>
+      </AuthProvider>
+    </Router>
+  );
 }
 
-export default App
+export default App;

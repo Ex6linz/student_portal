@@ -8,13 +8,14 @@ import jwt
 import redis.asyncio as redis
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, HTTPException
 from fastapi.websockets import WebSocketState
+
 from sqlmodel import Session, select
 
 from app.core.config import settings
 from app.core.database import get_session
 from app.auth.models import User
 
-router = APIRouter(prefix="/ws", tags=["websockets"])
+router = APIRouter(prefix="/api/v1/ws", tags=["websockets"])
 
 # Configure logging
 logger = logging.getLogger(__name__)

@@ -7,7 +7,7 @@ celery_app = Celery(
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND,
     include=[
-        "app.email.tasks",
+        "app.mail_service.tasks",
         "app.media.tasks",  # Include existing media tasks
     ]
 )
@@ -16,7 +16,7 @@ celery_app = Celery(
 celery_app.conf.update(
     # Task routing
     task_routes={
-        "app.email.tasks.*": {"queue": "email"},
+        "app.mail_serivce.tasks.*": {"queue": "email"},
         "app.media.tasks.*": {"queue": "media"},
     },
     
@@ -44,7 +44,7 @@ celery_app.conf.update(
     
     # Email task specific settings
     task_annotations={
-        "app.email.tasks.send_email": {
+        "app.mail_service.tasks.send_email": {
             "rate_limit": "10/m",  # 10 emails per minute
             "retry_policy": {
                 "max_retries": 3,
@@ -58,7 +58,7 @@ celery_app.conf.update(
 
 # Auto-discover tasks in modules
 celery_app.autodiscover_tasks([
-    "app.email",
+    "app.mail_service",
     "app.media",
 ])
 

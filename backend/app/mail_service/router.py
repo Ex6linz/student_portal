@@ -6,7 +6,7 @@ import logging
 
 from app.auth.deps import get_current_user
 from app.auth.models import User
-from app.email.tasks import send_email
+from app.mail_service.tasks import send_email
 from app.celery_app import celery_app
 
 router = APIRouter(tags=["email"])

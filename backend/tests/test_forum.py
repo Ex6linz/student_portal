@@ -1,4 +1,4 @@
-# tests/test_forum.py - Enhanced with Redis mocking
+# tests/test_forum.py - Fixed notification tests
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from fastapi.testclient import TestClient
@@ -316,10 +316,10 @@ def test_pagination_not_found_errors(client, auth_headers):
     r2 = client.get("/api/v1/forum/posts/99999/comments")
     assert r2.status_code == 404
 
-# New tests for notifications functionality
-def test_post_creation_with_notifications(client, auth_headers, mock_redis):
+# FIXED: New tests for notifications functionality
+def test_post_creation_with_notifications(client, mock_redis):
     """Test that creating a post triggers notification publishing"""
-    # Create two users
+    # Create two separate users
     user1_email = "user1@test.io"
     user2_email = "user2@test.io"
     password = "Test123!"
@@ -345,54 +345,83 @@ def test_post_creation_with_notifications(client, auth_headers, mock_redis):
         headers=headers1
     ).json()
     
-    # User2 replies to the topic (should trigger notification)
-    reply = client.post(
-        f"/api/v1/forum/topics/{topic['id']}/posts",
-        json={"content": "This is a reply"},
-        headers=headers2
-    )
+    # Reset the mock call count before the actual test
+    mock_redis.publish.reset_mock()
     
-    assert reply.status_code == 201
-    # Verify that Redis publish was called (mocked)
-    mock_redis.publish.assert_called()
+    # FIXED: Patch the async notification system to work in sync tests
+    with patch('app.forum.router.run_async_safely') as mock_run_async:
+        # User2 replies to the topic (should trigger notification)
+        reply = client.post(
+            f"/api/v1/forum/topics/{topic['id']}/posts",
+            json={"content": "This is a reply"},
+            headers=headers2
+        )
+        
+        assert reply.status_code == 201
+        # Verify that the async notification function was called
+        mock_run_async.assert_called_once()
 
-def test_comment_creation_with_notifications(client, auth_headers, mock_redis):
+
+def test_comment_creation_with_notifications(client, mock_redis):
     """Test that creating a comment triggers notification publishing"""
-    # Create a topic and post
-    topic = client.post("/api/v1/forum/topics",
-                        json={"title": "Test Comment Notification", "content": "A" * 20},
-                        headers=auth_headers).json()
-    
-    post = client.post(f"/api/v1/forum/topics/{topic['id']}/posts",
-                       json={"content": "Original post"},
-                       headers=auth_headers).json()
-    
-    # Create a second user to comment
-    user2_email = "commenter@test.io"
+    # Create two separate users
+    user1_email = "commenter1@test.io"
+    user2_email = "commenter2@test.io"
     password = "Test123!"
+    
+    client.post("/api/v1/auth/register", json={"email": user1_email, "password": password})
     client.post("/api/v1/auth/register", json={"email": user2_email, "password": password})
+    
+    # Login as both users
+    login1 = client.post("/api/v1/auth/login", json={"email": user1_email, "password": password})
+    token1 = login1.json()["access_token"]
+    headers1 = {"Authorization": f"Bearer {token1}"}
+    
     login2 = client.post("/api/v1/auth/login", json={"email": user2_email, "password": password})
     token2 = login2.json()["access_token"]
     headers2 = {"Authorization": f"Bearer {token2}"}
     
-    # User2 comments on the post (should trigger notification)
-    comment = client.post(
-        f"/api/v1/forum/posts/{post['id']}/comments",
-        json={"content": "This is a comment"},
-        headers=headers2
-    )
+    # User1 creates a topic and post
+    topic = client.post("/api/v1/forum/topics",
+                        json={"title": "Test Comment Notification", "content": "A" * 20},
+                        headers=headers1).json()
     
-    assert comment.status_code == 201
-    # Verify that Redis publish was called (mocked)
-    mock_redis.publish.assert_called()
+    post = client.post(f"/api/v1/forum/topics/{topic['id']}/posts",
+                       json={"content": "Original post"},
+                       headers=headers1).json()
+    
+    # Reset mock call count
+    mock_redis.publish.reset_mock()
+    
+    # FIXED: Patch the async notification system
+    with patch('app.forum.router.run_async_safely') as mock_run_async:
+        # User2 comments on User1's post (should trigger notification)
+        comment = client.post(
+            f"/api/v1/forum/posts/{post['id']}/comments",
+            json={"content": "This is a comment"},
+            headers=headers2
+        )
+        
+        assert comment.status_code == 201
+        # Verify that the async notification function was called
+        mock_run_async.assert_called_once()
 
-def test_notifications_graceful_failure(client, auth_headers, mock_redis_unavailable):
+
+def test_notifications_graceful_failure(client, mock_redis_unavailable):
     """Test that forum functions work even when Redis is unavailable"""
+    # Create auth headers for this test
+    email = "redis_test@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     # Create a topic when Redis is unavailable
     topic = client.post(
         "/api/v1/forum/topics",
         json={"title": "Test Without Redis", "content": "A" * 20},
-        headers=auth_headers
+        headers=headers
     )
     assert topic.status_code == 201
     
@@ -400,7 +429,7 @@ def test_notifications_graceful_failure(client, auth_headers, mock_redis_unavail
     post = client.post(
         f"/api/v1/forum/topics/{topic.json()['id']}/posts",
         json={"content": "This should work without Redis"},
-        headers=auth_headers
+        headers=headers
     )
     assert post.status_code == 201
     
@@ -408,55 +437,87 @@ def test_notifications_graceful_failure(client, auth_headers, mock_redis_unavail
     comment = client.post(
         f"/api/v1/forum/posts/{post.json()['id']}/comments",
         json={"content": "Comment without Redis"},
-        headers=auth_headers
+        headers=headers
     )
     assert comment.status_code == 201
 
-def test_self_reply_no_notification(client, auth_headers, mock_redis):
+def test_self_reply_no_notification(client, mock_redis):
     """Test that self-replies don't trigger notifications"""
+    # Create auth headers
+    email = "self_reply@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     # Create a topic
     topic = client.post(
         "/api/v1/forum/topics",
         json={"title": "Self Reply Test", "content": "A" * 20},
-        headers=auth_headers
+        headers=headers
     ).json()
     
-    # Same user replies to their own topic (should not trigger notification)
-    reply = client.post(
-        f"/api/v1/forum/topics/{topic['id']}/posts",
-        json={"content": "Replying to my own topic"},
-        headers=auth_headers
-    )
+    # Reset mock call count
+    mock_redis.publish.reset_mock()
     
-    assert reply.status_code == 201
-    # Verify that Redis publish was NOT called since it's a self-reply
-    mock_redis.publish.assert_not_called()
+    with patch('app.forum.router.run_async_safely') as mock_run_async:
+        # Same user replies to their own topic (should not trigger notification)
+        reply = client.post(
+            f"/api/v1/forum/topics/{topic['id']}/posts",
+            json={"content": "Replying to my own topic"},
+            headers=headers
+        )
+        
+        assert reply.status_code == 201
+        # Verify that async notification was NOT called since it's a self-reply
+        mock_run_async.assert_not_called()
 
-def test_self_comment_no_notification(client, auth_headers, mock_redis):
+def test_self_comment_no_notification(client, mock_redis):
     """Test that self-comments don't trigger notifications"""
+    # Create auth headers
+    email = "self_comment@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     # Create a topic and post
     topic = client.post("/api/v1/forum/topics",
                         json={"title": "Self Comment Test", "content": "A" * 20},
-                        headers=auth_headers).json()
+                        headers=headers).json()
     
     post = client.post(f"/api/v1/forum/topics/{topic['id']}/posts",
                        json={"content": "Original post"},
-                       headers=auth_headers).json()
+                       headers=headers).json()
     
-    # Same user comments on their own post (should not trigger notification)
-    comment = client.post(
-        f"/api/v1/forum/posts/{post['id']}/comments",
-        json={"content": "Commenting on my own post"},
-        headers=auth_headers
-    )
+    # Reset mock call count
+    mock_redis.publish.reset_mock()
     
-    assert comment.status_code == 201
-    # Verify that Redis publish was NOT called since it's a self-comment
-    mock_redis.publish.assert_not_called()
+    with patch('app.forum.router.run_async_safely') as mock_run_async:
+        # Same user comments on their own post (should not trigger notification)
+        comment = client.post(
+            f"/api/v1/forum/posts/{post['id']}/comments",
+            json={"content": "Commenting on my own post"},
+            headers=headers
+        )
+        
+        assert comment.status_code == 201
+        # Verify that async notification was NOT called since it's a self-comment
+        mock_run_async.assert_not_called()
 
 # Test error handling
-def test_redis_connection_failure_handling(client, auth_headers):
+def test_redis_connection_failure_handling(client):
     """Test that Redis connection failures are handled gracefully"""
+    # Create auth headers
+    email = "redis_error@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     with patch('app.forum.router.get_redis_client') as mock_get_redis:
         # Mock Redis to raise an exception
         mock_get_redis.side_effect = Exception("Redis connection failed")
@@ -465,25 +526,33 @@ def test_redis_connection_failure_handling(client, auth_headers):
         topic = client.post(
             "/api/v1/forum/topics",
             json={"title": "Redis Error Test", "content": "A" * 20},
-            headers=auth_headers
+            headers=headers
         )
         assert topic.status_code == 201
         
         post = client.post(
             f"/api/v1/forum/topics/{topic.json()['id']}/posts",
             json={"content": "Post with Redis error"},
-            headers=auth_headers
+            headers=headers
         )
         assert post.status_code == 201
 
 # Performance and edge case tests
-def test_large_content_handling(client, auth_headers):
+def test_large_content_handling(client):
     """Test handling of large content in posts and comments"""
+    # Create auth headers
+    email = "large_content@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     # Create a topic
     topic = client.post(
         "/api/v1/forum/topics",
         json={"title": "Large Content Test", "content": "A" * 20},
-        headers=auth_headers
+        headers=headers
     ).json()
     
     # Create a post with large content
@@ -491,7 +560,7 @@ def test_large_content_handling(client, auth_headers):
     post = client.post(
         f"/api/v1/forum/topics/{topic['id']}/posts",
         json={"content": large_content},
-        headers=auth_headers
+        headers=headers
     )
     assert post.status_code == 201
     
@@ -499,17 +568,25 @@ def test_large_content_handling(client, auth_headers):
     comment = client.post(
         f"/api/v1/forum/posts/{post.json()['id']}/comments",
         json={"content": large_content},
-        headers=auth_headers
+        headers=headers
     )
     assert comment.status_code == 201
 
-def test_rapid_post_creation(client, auth_headers):
+def test_rapid_post_creation(client):
     """Test rapid creation of posts (rate limiting should handle this)"""
+    # Create auth headers
+    email = "rapid_posts@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     # Create a topic
     topic = client.post(
         "/api/v1/forum/topics",
         json={"title": "Rapid Posts Test", "content": "A" * 20},
-        headers=auth_headers
+        headers=headers
     ).json()
     
     # Try to create posts rapidly (should be limited by rate limiter)
@@ -518,7 +595,7 @@ def test_rapid_post_creation(client, auth_headers):
         response = client.post(
             f"/api/v1/forum/topics/{topic['id']}/posts",
             json={"content": f"Rapid post {i}"},
-            headers=auth_headers
+            headers=headers
         )
         if response.status_code == 201:
             successful_posts += 1
@@ -526,16 +603,24 @@ def test_rapid_post_creation(client, auth_headers):
     # Some posts should succeed, but rate limiting may kick in
     assert successful_posts > 0  # At least some should succeed
 
-def test_concurrent_comments(client, auth_headers):
+def test_concurrent_comments(client):
     """Test concurrent comment creation on the same post"""
+    # Create auth headers
+    email = "concurrent@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     # Create a topic and post
     topic = client.post("/api/v1/forum/topics",
                         json={"title": "Concurrent Comments Test", "content": "A" * 20},
-                        headers=auth_headers).json()
+                        headers=headers).json()
     
     post = client.post(f"/api/v1/forum/topics/{topic['id']}/posts",
                        json={"content": "Post for concurrent comments"},
-                       headers=auth_headers).json()
+                       headers=headers).json()
     
     # Create multiple comments rapidly
     comment_responses = []
@@ -543,7 +628,7 @@ def test_concurrent_comments(client, auth_headers):
         response = client.post(
             f"/api/v1/forum/posts/{post['id']}/comments",
             json={"content": f"Concurrent comment {i}"},
-            headers=auth_headers
+            headers=headers
         )
         comment_responses.append(response)
     
@@ -551,14 +636,31 @@ def test_concurrent_comments(client, auth_headers):
     successful_comments = sum(1 for r in comment_responses if r.status_code == 201)
     assert successful_comments >= 3  # At least most should succeed
 
-# Integration tests with full flow
-def test_full_forum_workflow(client, auth_headers, mock_redis):
+# FIXED: Integration test with proper notification counting
+def test_full_forum_workflow(client, mock_redis):
     """Test complete forum workflow: topic → post → comment → pagination"""
-    # 1. Create a topic
+    # Create two separate users for proper notification testing
+    user1_email = "workflow1@test.io"
+    user2_email = "workflow2@test.io"
+    password = "Test123!"
+    
+    client.post("/api/v1/auth/register", json={"email": user1_email, "password": password})
+    client.post("/api/v1/auth/register", json={"email": user2_email, "password": password})
+    
+    # Login as both users
+    login1 = client.post("/api/v1/auth/login", json={"email": user1_email, "password": password})
+    token1 = login1.json()["access_token"]
+    headers1 = {"Authorization": f"Bearer {token1}"}
+    
+    login2 = client.post("/api/v1/auth/login", json={"email": user2_email, "password": password})
+    token2 = login2.json()["access_token"]
+    headers2 = {"Authorization": f"Bearer {token2}"}
+    
+    # 1. User1 creates a topic
     topic_response = client.post(
         "/api/v1/forum/topics",
         json={"title": "Full Workflow Test Topic", "content": "This is the initial topic content with sufficient length."},
-        headers=auth_headers
+        headers=headers1
     )
     assert topic_response.status_code == 201
     topic = topic_response.json()
@@ -569,49 +671,61 @@ def test_full_forum_workflow(client, auth_headers, mock_redis):
     topic_data = topic_detail.json()
     assert len(topic_data["posts"]) == 1  # Initial post from topic creation
     
-    # 3. Add multiple posts
-    post_ids = []
-    for i in range(5):
-        post_response = client.post(
-            f"/api/v1/forum/topics/{topic['id']}/posts",
-            json={"content": f"Post number {i+1} in the workflow test"},
-            headers=auth_headers
-        )
-        assert post_response.status_code == 201
-        post_ids.append(post_response.json()["id"])
+    # Reset notification mock before counting
+    mock_redis.publish.reset_mock()
     
-    # 4. Test posts pagination
-    posts_page1 = client.get(f"/api/v1/forum/topics/{topic['id']}/posts?page=1")
-    assert posts_page1.status_code == 200
-    posts_data = posts_page1.json()
-    assert posts_data["total"] == 6  # 1 initial + 5 added
-    
-    # 5. Add comments to first post
-    first_post_id = post_ids[0]
-    comment_ids = []
-    for i in range(3):
-        comment_response = client.post(
-            f"/api/v1/forum/posts/{first_post_id}/comments",
-            json={"content": f"Comment number {i+1} on first post"},
-            headers=auth_headers
-        )
-        assert comment_response.status_code == 201
-        comment_ids.append(comment_response.json()["id"])
-    
-    # 6. Get post with comments
-    post_detail = client.get(f"/api/v1/forum/posts/{first_post_id}")
-    assert post_detail.status_code == 200
-    post_data = post_detail.json()
-    assert len(post_data["comments"]) == 3
-    
-    # 7. Test comments pagination
-    comments_page = client.get(f"/api/v1/forum/posts/{first_post_id}/comments?page=1")
-    assert comments_page.status_code == 200
-    comments_data = comments_page.json()
-    assert comments_data["total"] == 3
-    
-    # 8. Verify notifications were triggered (mocked)
-    assert mock_redis.publish.call_count >= 8  # 5 posts + 3 comments = 8 notifications
+    # FIXED: Patch async notification system and track calls
+    with patch('app.forum.router.run_async_safely') as mock_run_async:
+        # 3. User2 adds multiple posts (should trigger notifications)
+        post_ids = []
+        for i in range(5):
+            post_response = client.post(
+                f"/api/v1/forum/topics/{topic['id']}/posts",
+                json={"content": f"Post number {i+1} in the workflow test"},
+                headers=headers2  # Different user
+            )
+            assert post_response.status_code == 201
+            post_ids.append(post_response.json()["id"])
+        
+        # 4. Test posts pagination
+        posts_page1 = client.get(f"/api/v1/forum/topics/{topic['id']}/posts?page=1")
+        assert posts_page1.status_code == 200
+        posts_data = posts_page1.json()
+        assert posts_data["total"] == 6  # 1 initial + 5 added
+        
+        # 5. User2 adds comments to User1's FIRST post (should trigger notifications)
+        # Get the first post from the topic (created by User1)
+        posts_response = client.get(f"/api/v1/forum/topics/{topic['id']}/posts?page=1")
+        assert posts_response.status_code == 200
+        posts_data = posts_response.json()
+        user1_first_post_id = posts_data["items"][0]["id"]  # First post is from topic creation by User1
+        
+        comment_ids = []
+        for i in range(3):
+            comment_response = client.post(
+                f"/api/v1/forum/posts/{user1_first_post_id}/comments",
+                json={"content": f"Comment number {i+1} on User1's post"},
+                headers=headers2  # User2 commenting on User1's post
+            )
+            assert comment_response.status_code == 201
+            comment_ids.append(comment_response.json()["id"])
+        
+        # 6. Get post with comments
+        post_detail = client.get(f"/api/v1/forum/posts/{user1_first_post_id}")
+        assert post_detail.status_code == 200
+        post_data = post_detail.json()
+        assert len(post_data["comments"]) == 3
+        
+        # 7. Test comments pagination
+        comments_page = client.get(f"/api/v1/forum/posts/{user1_first_post_id}/comments?page=1")
+        assert comments_page.status_code == 200
+        comments_data = comments_page.json()
+        assert comments_data["total"] == 3
+        
+        # 8. Verify notifications were triggered (FIXED: check async calls)
+        # 5 posts + 3 comments = 8 notification calls expected
+        assert mock_run_async.call_count >= 8
+
 
 def test_edge_case_empty_topic_list(client):
     """Test behavior when no topics exist"""
@@ -635,31 +749,47 @@ def test_invalid_pagination_parameters(client):
     assert response.status_code == 422  # Validation error
 
 # Cleanup and utility tests
-def test_topic_creation_incremental_ids(client, auth_headers):
+def test_topic_creation_incremental_ids(client):
     """Test that topic IDs are incremental"""
+    # Create auth headers
+    email = "incremental@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     topic1 = client.post(
         "/api/v1/forum/topics",
         json={"title": "First ID Test Topic", "content": "A" * 20},
-        headers=auth_headers
+        headers=headers
     ).json()
     
     topic2 = client.post(
         "/api/v1/forum/topics",
         json={"title": "Second ID Test Topic", "content": "B" * 20},
-        headers=auth_headers
+        headers=headers
     ).json()
     
     assert topic2["id"] > topic1["id"]  # IDs should be incremental
 
-def test_content_preservation(client, auth_headers):
+def test_content_preservation(client):
     """Test that content is preserved correctly"""
+    # Create auth headers
+    email = "preservation@test.io"
+    password = "Test123!"
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
     special_content = "Special chars: àáâãäåæçèéêë ñòóôõö ùúûüý 🚀 ❤️ 💯"
     
     # Create topic with special characters
     topic = client.post(
         "/api/v1/forum/topics",
         json={"title": "Special Characters Test", "content": special_content},
-        headers=auth_headers
+        headers=headers
     ).json()
     
     # Verify content is preserved in topic detail
