@@ -118,29 +118,50 @@ def run_async_safely(coro):
     "/topics",
     response_model=TopicList,
     status_code=status.HTTP_200_OK,
-    summary="Lista tematów",
-    description="Zwraca 20 tematów na stronę z informacjami o paginacji.",
+    summary="List topics",
+    description="Returns paginated topics. Filter by school_id or category_id.",
 )
 def list_topics(
-    page: int = Query(1, ge=1, description="Numer strony (od 1)"),
+    page: int = Query(1, ge=1, description="Page number"),
+    school_id: Optional[int] = Query(None, description="Filter by school ID"),
+    category_id: Optional[int] = Query(None, description="Filter by category ID"),
+    pinned_first: bool = Query(True, description="Show pinned topics first"),
     db: Session = Depends(get_session),
 ):
+    # Build base query with filters
+    base_filter = []
+    if school_id is not None:
+        base_filter.append(Topic.school_id == school_id)
+    else:
+        # Show only global topics (not school-specific) by default
+        base_filter.append(Topic.school_id == None)
+
+    if category_id is not None:
+        base_filter.append(Topic.category_id == category_id)
+
     # Count total topics
     total_stmt = select(func.count(Topic.id))
+    if base_filter:
+        total_stmt = total_stmt.where(and_(*base_filter))
     total = db.scalar(total_stmt)
-    
+
     # Calculate total pages
     total_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE if total > 0 else 0
-    
+
     # Get topics for current page
-    stmt = (
-        select(Topic)
-        .order_by(desc(Topic.created_at))
-        .limit(PAGE_SIZE)
-        .offset((page - 1) * PAGE_SIZE)
-    )
+    stmt = select(Topic)
+    if base_filter:
+        stmt = stmt.where(and_(*base_filter))
+
+    # Order by pinned first (optional), then by creation date
+    if pinned_first:
+        stmt = stmt.order_by(desc(Topic.is_pinned), desc(Topic.created_at))
+    else:
+        stmt = stmt.order_by(desc(Topic.created_at))
+
+    stmt = stmt.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
     topics = db.scalars(stmt).all()
-    
+
     return TopicList(
         items=topics,
         total=total,
@@ -225,8 +246,8 @@ def list_topic_posts(
     "/topics",
     status_code=status.HTTP_201_CREATED,
     response_model=TopicRead,
-    summary="Utwórz nowy temat",
-    description="Wymaga JWT; tytuł 10-120 znaków, treść min 20 znaków.",
+    summary="Create a new topic",
+    description="Create a new topic. If school_id is provided, user must be a member of that school.",
 )
 @limiter.limit("30/minute")
 def create_topic(
@@ -235,9 +256,48 @@ def create_topic(
     db: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    topic = Topic(title=payload.title, author_id=current_user.id)
+    # If creating in a school, verify membership
+    if payload.school_id:
+        from app.schools.models import SchoolMembership, School
+        school = db.get(School, payload.school_id)
+        if not school:
+            raise HTTPException(status_code=404, detail="School not found")
+
+        membership = db.scalar(
+            select(SchoolMembership).where(
+                and_(
+                    SchoolMembership.user_id == current_user.id,
+                    SchoolMembership.school_id == payload.school_id,
+                    SchoolMembership.status == "approved"
+                )
+            )
+        )
+        if not membership:
+            raise HTTPException(
+                status_code=403,
+                detail="You must be a member of this school to create topics"
+            )
+
+    # If category is provided, verify it belongs to the school (if school is specified)
+    if payload.category_id:
+        from app.schools.models import ForumCategory
+        category = db.get(ForumCategory, payload.category_id)
+        if not category:
+            raise HTTPException(status_code=404, detail="Category not found")
+        if payload.school_id and category.school_id != payload.school_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Category does not belong to the specified school"
+            )
+
+    topic = Topic(
+        title=payload.title,
+        author_id=current_user.id,
+        school_id=payload.school_id,
+        category_id=payload.category_id,
+    )
     db.add(topic)
-    db.flush()                        
+    db.flush()
 
     if hasattr(payload, "content") and payload.content:
         first_post = Post(
@@ -428,137 +488,71 @@ def create_comment(
     return {"id": comment.id}
 
 
-# ============== NEW LIKE FUNCTIONALITY ==============
+# ============== LIKE FUNCTIONALITY ==============
 
 @router.post(
     "/posts/{post_id}/like",
     status_code=status.HTTP_200_OK,
-    summary="Like/Unlike a post (Debug)",
+    response_model=PostLikeResponse,
+    summary="Like/Unlike a post",
+    description="Toggle like status for a post. Cannot like your own posts.",
 )
 @limiter.limit("60/minute")
-def like_post_debug(
+def like_post(
     request: Request,
-    post_id: int = Path(..., ge=1),
+    post_id: int = Path(..., ge=1, description="ID of the post to like/unlike"),
     db: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Debug version z dodatkowymi logami"""
-    
-    print(f"🔍 DEBUG: Like request started")
-    print(f"🔍 DEBUG: post_id = {post_id}")
-    print(f"🔍 DEBUG: current_user.id = {current_user.id}")
-    print(f"🔍 DEBUG: current_user.email = {current_user.email}")
-    
-    try:
-        # 1. Sprawdź czy post istnieje
-        print(f"🔍 DEBUG: Checking if post {post_id} exists...")
-        post = db.scalar(select(Post).where(Post.id == post_id))
-        print(f"🔍 DEBUG: Post found: {post is not None}")
-        
-        if not post:
-            print(f"❌ DEBUG: Post {post_id} not found!")
-            raise HTTPException(status_code=404, detail="Post not found")
-        
-        print(f"🔍 DEBUG: Post details - id={post.id}, author_id={post.author_id}")
-        print(f"🔍 DEBUG: Is self-like? {post.author_id == current_user.id}")
-        
-        # 2. Sprawdź czy to nie self-like
-        if str(post.author_id) == str(current_user.id):
-            print(f"❌ DEBUG: Self-like detected!")
-            raise HTTPException(status_code=400, detail="Cannot like your own post")
-        
-        # 3. Sprawdź czy tabela PostLike istnieje
-        print(f"🔍 DEBUG: Checking for existing like...")
-        try:
-            from app.forum.models import PostLike
-            print(f"🔍 DEBUG: PostLike model imported successfully")
-        except ImportError as e:
-            print(f"❌ DEBUG: Failed to import PostLike: {e}")
-            raise HTTPException(status_code=500, detail="PostLike model not found")
-        
-        # 4. Sprawdź czy użytkownik już lajkował
-        try:
-            existing_like = db.scalar(
-                select(PostLike).where(
-                    and_(
-                        PostLike.post_id == post_id,
-                        PostLike.user_id == current_user.id
-                    )
-                )
-            )
-            print(f"🔍 DEBUG: Existing like found: {existing_like is not None}")
-        except Exception as e:
-            print(f"❌ DEBUG: Error checking existing like: {e}")
-            # Sprawdź czy tabela istnieje
-            try:
-                db.execute("SELECT 1 FROM post_likes LIMIT 1")
-                print(f"🔍 DEBUG: post_likes table exists")
-            except Exception as table_error:
-                print(f"❌ DEBUG: post_likes table doesn't exist: {table_error}")
-                raise HTTPException(status_code=500, detail="post_likes table not found")
-            raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
-        
-        # 5. Wykonaj akcję like/unlike
-        if existing_like:
-            print(f"🔍 DEBUG: Removing existing like...")
-            db.delete(existing_like)
-            db.commit()
-            return {"message": "Post unliked", "liked": False}
-        else:
-            print(f"🔍 DEBUG: Creating new like...")
-            new_like = PostLike(post_id=post_id, user_id=current_user.id)
-            db.add(new_like)
-            db.commit()
-            return {"message": "Post liked", "liked": True}
-            
-    except HTTPException:
-        # Re-raise HTTP exceptions
-        raise
-    except Exception as e:
-        print(f"❌ DEBUG: Unexpected error: {type(e).__name__}: {str(e)}")
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Unexpected error: {str(e)}")
+    """
+    Like or unlike a post.
 
-@router.get(
-    "/posts/{post_id}/likes",
-    status_code=status.HTTP_200_OK,
-    response_model=PostLikeInfo,
-    summary="Get post like information",
-    description="Get like count and check if current user has liked the post.",
-)
-def get_post_likes(
-    post_id: int = Path(..., ge=1, description="ID of the post"),
-    db: Session = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-):
-    """Get like information for a post"""
-    
-    from app.forum.models import Post, PostLike
-    from app.forum.schemas import PostLikeInfo
-    
+    - If the user hasn't liked the post, it will be liked
+    - If the user has already liked the post, the like will be removed
+    - Users cannot like their own posts
+    """
     # Check if post exists
     post = db.scalar(select(Post).where(Post.id == post_id))
     if not post:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Post not found"
-        )
-    
-    # Check if current user has liked this post
-    user_liked = bool(db.scalar(
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    # Prevent self-like
+    if str(post.author_id) == str(current_user.id):
+        raise HTTPException(status_code=400, detail="Cannot like your own post")
+
+    # Check if user already liked this post
+    existing_like = db.scalar(
         select(PostLike).where(
             and_(
                 PostLike.post_id == post_id,
                 PostLike.user_id == current_user.id
             )
         )
-    ))
-    
-    return PostLikeInfo(
-        post_id=post_id,
-        likes=post.like_count or 0,
-        liked_by_user=user_liked
     )
+
+    if existing_like:
+        # Unlike: remove the like and decrement counter
+        db.delete(existing_like)
+        post.like_count = max(0, (post.like_count or 0) - 1)
+        db.commit()
+        db.refresh(post)
+        return PostLikeResponse(
+            liked=False,
+            likes=post.like_count,
+            message="Post unliked successfully"
+        )
+    else:
+        # Like: add the like and increment counter
+        new_like = PostLike(post_id=post_id, user_id=current_user.id)
+        db.add(new_like)
+        post.like_count = (post.like_count or 0) + 1
+        db.commit()
+        db.refresh(post)
+        return PostLikeResponse(
+            liked=True,
+            likes=post.like_count,
+            message="Post liked successfully"
+        )
 
 
 @router.get(
@@ -570,62 +564,17 @@ def get_post_likes(
 )
 def get_post_likes(
     post_id: int = Path(..., ge=1, description="ID of the post"),
-    db: Session = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-):
-    """Get like information for a post"""
-    
-    from app.forum.models import Post, PostLike
-    from app.forum.schemas import PostLikeInfo
-    
-    # Check if post exists
-    post = db.scalar(select(Post).where(Post.id == post_id))
-    if not post:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Post not found"
-        )
-    
-    # Check if current user has liked this post
-    user_liked = bool(db.scalar(
-        select(PostLike).where(
-            and_(
-                PostLike.post_id == post_id,
-                PostLike.user_id == current_user.id
-            )
-        )
-    ))
-    
-    return PostLikeInfo(
-        post_id=post_id,
-        likes=post.like_count or 0,
-        liked_by_user=user_liked
-    )
-
-@router.get(
-    "/posts/{post_id}/likes",
-    status_code=status.HTTP_200_OK,
-    response_model=PostLikeInfo,  # 🔄 CHANGED: Use proper response model
-    summary="Get post like information",
-    description="Get like count and check if current user has liked the post.",
-)
-def get_post_likes(
-    post_id: int = Path(..., ge=1, description="ID of the post"),  # 🔄 CHANGED: int not UUID
     db: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
     """
     Get like information for a post.
-    
+
     **Returns:**
     - `post_id`: ID of the post
     - `likes`: total number of likes on the post
     - `liked_by_user`: whether the current user has liked this post
-    
-    **Errors:**
-    - **404**: Post not found
     """
-    
     # Check if post exists
     post = db.scalar(select(Post).where(Post.id == post_id))
     if not post:
@@ -633,7 +582,7 @@ def get_post_likes(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Post not found"
         )
-    
+
     # Check if current user has liked this post
     user_liked = bool(db.scalar(
         select(PostLike).where(
@@ -643,9 +592,9 @@ def get_post_likes(
             )
         )
     ))
-    
+
     return PostLikeInfo(
-        post_id=post_id,  # 🔄 CHANGED: int not str(UUID)
-        likes=post.like_count,
+        post_id=post_id,
+        likes=post.like_count or 0,
         liked_by_user=user_liked
     )

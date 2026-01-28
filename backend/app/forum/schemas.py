@@ -18,6 +18,14 @@ class TopicCreate(BaseModel):
         min_length=20,
         description="Topic content (min 20 characters)"
     )
+    school_id: Optional[int] = Field(
+        None,
+        description="School ID for school-specific topics"
+    )
+    category_id: Optional[int] = Field(
+        None,
+        description="Category ID for topic organization"
+    )
 
     @field_validator('title')
     @classmethod
@@ -89,10 +97,14 @@ class PostRead(BaseModel):
 
 class TopicRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     title: str
     author_id: UUID
+    school_id: Optional[int] = None
+    category_id: Optional[int] = None
+    is_pinned: bool = False
+    is_locked: bool = False
     created_at: datetime
 
 

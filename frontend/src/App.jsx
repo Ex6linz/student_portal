@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { NotificationsProvider } from './context/NotificationsContext';
 import { ForumProvider } from './context/ForumContext';
 import { MediaProvider } from './context/MediaContext';
+import { SchoolProvider } from './context/SchoolContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import BaseLayout from './components/Layout/BaseLayout';
 import ToastNotifications from './components/Notifications/ToastNotifications';
@@ -21,6 +22,8 @@ import Forum from './pages/Forum';
 import Media from './pages/Media';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
+import Schools from './pages/Schools';
+import SchoolDetail from './pages/SchoolDetail';
 
 // Forum Components
 import CreateTopicForm from './components/Forum/CreateTopicForm';
@@ -53,6 +56,7 @@ function App() {
         <ConditionalNotifications>
           <ForumProvider>
             <MediaProvider>
+              <SchoolProvider>
               <div className="App">
                 <Routes>
                   <Route path="/" element={<BaseLayout />}>
@@ -143,7 +147,25 @@ function App() {
                         </ProtectedRoute>
                       }
                     />
-                    
+
+                    {/* School routes */}
+                    <Route
+                      path="/schools"
+                      element={
+                        <ProtectedRoute>
+                          <Schools />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/schools/:schoolId"
+                      element={
+                        <ProtectedRoute>
+                          <SchoolDetail />
+                        </ProtectedRoute>
+                      }
+                    />
+
                     {/* User routes */}
                     <Route
                       path="/profile"
@@ -168,6 +190,7 @@ function App() {
                   </Route>
                 </Routes>
               </div>
+              </SchoolProvider>
             </MediaProvider>
           </ForumProvider>
         </ConditionalNotifications>

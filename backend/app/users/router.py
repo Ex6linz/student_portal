@@ -10,7 +10,7 @@ from app.auth import models
 from pydantic import EmailStr
 import logging
 import jwt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from app.core.config import settings
 from app.auth import security
 
@@ -22,21 +22,23 @@ logger = logging.getLogger(__name__)
 
 def create_email_confirmation_token(user_id: UUID) -> str:
     """Create JWT token for email confirmation"""
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
-        "typ": "email_confirm", 
-        "iat": datetime.utcnow(),
-        "exp": datetime.utcnow() + timedelta(hours=24)  # 24 hour expiry
+        "typ": "email_confirm",
+        "iat": now,
+        "exp": now + timedelta(hours=24)  # 24 hour expiry
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 def create_password_reset_token(user_id: UUID) -> str:
     """Create JWT token for password reset"""
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "typ": "password_reset",
-        "iat": datetime.utcnow(), 
-        "exp": datetime.utcnow() + timedelta(hours=1)  # 1 hour expiry
+        "iat": now,
+        "exp": now + timedelta(hours=1)  # 1 hour expiry
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
@@ -175,13 +177,13 @@ async def confirm_email(
                 detail="User not found"
             )
         
-        # Note: Add email_confirmed field to User model in the future
-        # user.email_confirmed = True
-        # user.email_confirmed_at = datetime.utcnow()
-        # db.commit()
-        
+        # Update email confirmation status
+        user.email_confirmed = True
+        user.email_confirmed_at = datetime.now(timezone.utc)
+        db.commit()
+
         logger.info(f"Email confirmed for user {user.email}")
-        
+
         return {"message": "Email confirmed successfully"}
         
     except jwt.ExpiredSignatureError:
